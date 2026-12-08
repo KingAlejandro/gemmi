@@ -94,8 +94,11 @@ inline bool is_null(const std::string& value) {
 inline std::string as_string(const std::string& value) {
   if (value.empty() || is_null(value))
     return "";
-  if (value[0] == '"' || value[0] == '\'')
+  if (value[0] == '"' || value[0] == '\'') {
+    if (value.size() == 1)
+      throw std::length_error("Lone quote in CIF value");
     return std::string(value.begin() + 1, value.end() - 1);
+  }
   if (value[0] == ';' && value.size() > 2 && *(value.end() - 2) == '\n') {
     bool crlf = *(value.end() - 3) == '\r';
     return std::string(value.begin() + 1, value.end() - (crlf ? 3 : 2));
