@@ -80,6 +80,9 @@ struct Logger {
   /// @brief Predefined callback function to print messages to stderr.
   /// @details Use as: logger.callback = Logger::to_stderr;
   /// @param s Message string (printed with newline)
+#if !defined(_WIN32)
+  GEMMI_DLL
+#endif
   static void to_stderr(const std::string& s) {
     std::fprintf(stderr, "%s\n", s.c_str());
   }
@@ -87,6 +90,9 @@ struct Logger {
   /// @brief Predefined callback function to print messages to stdout.
   /// @details Use as: logger.callback = Logger::to_stdout;
   /// @param s Message string (printed with newline)
+#if !defined(_WIN32)
+  GEMMI_DLL
+#endif
   static void to_stdout(const std::string& s) {
     std::fprintf(stdout, "%s\n", s.c_str());
   }

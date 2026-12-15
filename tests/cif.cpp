@@ -228,3 +228,87 @@ TEST_CASE("DDL2 canonical integer tuples preserve ordered lexical keys") {
   check("-0 -0 -0\n-0 -0 0\n0 0 0", nullptr);
   check("0 0 1048576\n0 -1 0", nullptr);
 }
+
+TEST_CASE("DDL2 fast charset, float syntax, and batched loop error ordering") {
+  cif::Ddl ddl;
+  ddl.use_mandatory = false;
+  ddl.use_unique_keys = false;
+  ddl.read_ddl(cif::read_string(R"DIC(data_d
+_dictionary.title test
+_dictionary.version 1
+loop_
+_item_type_list.code
+_item_type_list.primitive_code
+_item_type_list.construct
+code  char  "[][A-Za-z0-9_\\-]+"
+line  char  "[][ \tA-Za-z0-9]*"
+float numb  "-?(([0-9]+)[.]?|([0-9]*[.][0-9]+))"
+int   numb  "[+-]?[0-9]+"
+save__a.code
+_item.name '_a.code'
+_item_type.code code
+save_
+save__a.line
+_item.name '_a.line'
+_item_type.code line
+save_
+save__a.val
+_item.name '_a.val'
+_item_type.code float
+save_
+save__a.num
+_item.name '_a.num'
+_item_type.code int
+save_
+)DIC"));
+  std::vector<std::string> messages;
+  ddl.logger.callback = [&](const std::string& m) { messages.push_back(m); };
+  // Valid values including quoted strings, leading/trailing dots, scientific, s.u., nulls
+  CHECK(ddl.validate_cif(cif::read_string(
+      "data_x\nloop_\n_a.code _a.line _a.val _a.num\n"
+      "A_1 '' 1.5 1\n"
+      "'[]-\\' \"a\tb\" .5 2\n"
+      "? . 5. 3\n"
+      "Z9 ' ' -1.2e-3 4\n"
+      "X0 \"OK 1\" +1.23(4) ?\n")));
+  CHECK(messages.empty());
+
+  // Errors across multiple columns reported in exact column order
+  messages.clear();
+  CHECK_FALSE(ddl.validate_cif(cif::read_string(R"(data_x
+loop_
+_a.code _a.unknown _a.val _a.line
+'' 1 1.0 "ok"
+A  2 nan "bad!"
+)")));
+  REQUIRE(messages.size() == 4);
+  CHECK(messages[0].find("_a.code:") != std::string::npos);
+  CHECK(messages[1].find("unknown tag _a.unknown") != std::string::npos);
+  CHECK(messages[2].find("_a.val: expected number, got: nan") != std::string::npos);
+  CHECK(messages[3].find("_a.line:") != std::string::npos);
+
+  // Lone quote in a later column throws only after an earlier column's error is reported
+  auto doc = cif::read_string("data_x\nloop_\n_a.val _a.code\nbad A\n1.0 B\n");
+  doc.blocks[0].find_loop("_a.code")[1] = "\"";
+  messages.clear();
+  CHECK_THROWS_AS(ddl.validate_cif(doc), std::length_error);
+  REQUIRE(messages.size() == 1);
+  CHECK(messages[0].find("_a.val:") != std::string::npos);
+}
+
+TEST_CASE("DDL2 2-column integer tuple handles UINT64_MAX sentinel") {
+  cif::Ddl ddl;
+  ddl.use_mandatory = false;
+  ddl.read_ddl(cif::read_string(
+      "data_d\n_dictionary.title test\n_dictionary.version 1\n"
+      "save_category\n_category.id a\n"
+      "loop_\n_category_key.name\n'_a.x' '_a.y'\nsave_\n"
+      "save_x\n_item.name '_a.x'\nsave_\n"
+      "save_y\n_item.name '_a.y'\nsave_\n"));
+  std::vector<std::string> messages;
+  ddl.logger.callback = [&](const std::string& m) { messages.push_back(m); };
+  CHECK(ddl.validate_cif(cif::read_string(
+      "data_x\nloop_\n_a.x _a.y\n-2147483648 -2147483648\n-2147483648 -2147483648\n")));
+  REQUIRE(messages.size() == 1);
+  CHECK(messages[0] == "[x] category a has 1 duplicated key:\n  x=-2147483648 + y=-2147483648");
+}

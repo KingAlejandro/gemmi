@@ -6,6 +6,7 @@
 #ifndef GEMMI_DDL_HPP_
 #define GEMMI_DDL_HPP_
 
+#include <cstdint>  // for uint64_t
 #include <map>
 #include <memory>  // for unique_ptr
 #include <regex>
@@ -149,9 +150,15 @@ private:
     std::vector<std::string> parent_tags;///< Parent item tags
   };
 
+  struct CharSetMatcher {
+    uint64_t bits[4];
+    bool allow_empty;
+  };
+
   std::vector<std::unique_ptr<cif::Document>> ddl_docs_;
   std::map<std::string, cif::Block*> name_index_;
   std::map<std::string, std::regex> regexes_;
+  std::map<std::string, CharSetMatcher> fast_regexes_;
   std::vector<ParentLink> parents_;
   // storage for DDL2 _item_linked.child_name -> _item_linked.parent_name
   std::map<std::string, std::string> item_parents_;

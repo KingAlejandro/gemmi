@@ -233,3 +233,41 @@ loop_ _c.a _c.b
 2 A
 )", {miss("c 1", "_c.a+b", "_p.a+b", 6, "3+C")});
 }
+
+TEST_CASE("linked groups: large-loop batching preserves lone quotes and logger mutations") {
+  // > 1024 rows to exercise reverse and forward batched loop scans
+  std::string text = "data_b\nloop_ _p.a _p.b\n1 A\n2 B\n";
+  for (int i = 0; i < 1100; ++i)
+    text += std::to_string(i + 10) + " P\n";
+  text += "loop_ _c.a _c.b\n1 A\n3 C\n";
+  text += "loop_ _d.a _d.b\n1 A\n2 B\n";
+  cif::Document doc = cif::read_string(text);
+
+  // Reverse batch: c 1 warns and mutates _p, so d 1 must see the mutated _p
+  CHECK(linked_group_messages(doc, [](cif::Document& d, std::vector<std::string>& msgs) {
+    if (msgs.empty())
+      set_values(d, "_p.a", {"0", "0"});
+  }) == std::vector<std::string>{
+    miss("c 1", "_c.a+b", "_p.a+b", 1, "3+C"),
+    miss("d 1", "_d.a+b", "_p.a+b", 2, "1+A"),
+  });
+
+  // Reverse batch: lone quote on the very last row of _p after all _d keys matched
+  cif::Document doc2 = cif::read_string(text);
+  doc2.blocks[0].find_loop("_c.a")[1] = "2";
+  doc2.blocks[0].find_loop("_c.b")[1] = "B";
+  auto pb = doc2.blocks[0].find_loop("_p.b");
+  pb[pb.length() - 1] = "'";
+  CHECK_THROWS_AS(linked_group_messages(doc2, nullptr), std::length_error);
+
+  // Forward batch: > 1024 child rows in _c with 2 links (c 1 and c 2)
+  std::string ftext = "data_b\nloop_ _p.a _p.b\n1 A\nloop_ _q.x\nX\nloop_ _c.a _c.b _c.x\n";
+  for (int i = 0; i < 1100; ++i)
+    ftext += "1 A X\n";
+  ftext += "9 Z Y\n";
+  cif::Document fdoc = cif::read_string(ftext);
+  CHECK(linked_group_messages(fdoc, nullptr) == std::vector<std::string>{
+    miss("c 1", "_c.a+b", "_p.a+b", 1, "9+Z"),
+    miss("c 2", "_c.x", "_q.x", 1, "Y"),
+  });
+}

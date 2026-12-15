@@ -19,6 +19,7 @@
 #define GEMMI_CIF_HPP_
 #include <cassert>
 #include <cstdio>     // for FILE
+#include <cstring>    // for memchr
 #include <iosfwd>     // for size_t, istream
 #include <string>
 
@@ -75,7 +76,25 @@ namespace rules {
 
 
   // (f) White space and comments.
-  struct comment : pegtl::if_must<pegtl::one<'#'>, pegtl::until<pegtl::eolf>>{};
+  struct comment_tail {
+    using analyze_t = pegtl::analysis::generic<pegtl::analysis::rule_type::ANY>;
+    template<typename Input> static bool match(Input& in) {
+      while (!in.empty()) {
+        const char* cur = in.current();
+        const char* end = in.end(0);
+        const char* nl = static_cast<const char*>(std::memchr(cur, '\n', end - cur));
+        if (!nl) {
+          in.bump_in_this_line(end - cur);
+          continue;
+        }
+        in.bump_in_this_line(nl - cur);
+        in.bump_to_next_line(1);
+        return true;
+      }
+      return true;
+    }
+  };
+  struct comment : pegtl::if_must<pegtl::one<'#'>, comment_tail> {};
   struct whitespace : pegtl::plus<pegtl::sor<ws_char, comment>> {};
   struct ws_or_eof : pegtl::sor<whitespace, pegtl::eof> {};
 
@@ -98,14 +117,75 @@ namespace rules {
   // but it was relaxed after PDB accepted 5q1h with non-ascii character
   template<typename Q>
   struct quoted_tail : pegtl::until<endq<Q>, pegtl::not_one<'\n'>> {};
+  template<char Q>
+  struct quoted_tail<pegtl::one<Q>> {
+    using analyze_t = pegtl::analysis::generic<pegtl::analysis::rule_type::ANY>;
+    static bool is_end_delim(char c) {
+      return c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '#';
+    }
+    template<typename Input> static bool match(Input& in) {
+      while (!in.empty()) {
+        const char* cur = in.current();
+        const char* end = in.end(0);
+        const char* p = cur;
+        while (p != end) {
+          char c = *p;
+          if (c == Q) {
+            if (p + 1 != end) {
+              if (is_end_delim(p[1])) {
+                in.bump_in_this_line((p - cur) + 1);
+                return true;
+              }
+            } else {
+              in.bump_in_this_line(p - cur);
+              if (in.size(2) < 2 || is_end_delim(in.peek_char(1))) {
+                in.bump_in_this_line(1);
+                return true;
+              }
+              in.bump_in_this_line(1);
+              break;
+            }
+          } else if (c == '\n') {
+            in.bump_in_this_line(p - cur);
+            return false;
+          }
+          ++p;
+        }
+        if (p == end)
+          in.bump_in_this_line(p - cur);
+      }
+      return false;
+    }
+  };
   template<typename Q>
   struct quoted : pegtl::if_must<Q, quoted_tail<Q>> {};
   struct singlequoted : quoted<pegtl::one<'\''>> {};
   struct doublequoted : quoted<pegtl::one<'"'>> {};
   struct field_sep : pegtl::seq<pegtl::bol, pegtl::one<';'>> {};
+  struct textfield_tail {
+    using analyze_t = pegtl::analysis::generic<pegtl::analysis::rule_type::ANY>;
+    template<typename Input> static bool match(Input& in) {
+      while (!in.empty()) {
+        const char* cur = in.current();
+        const char* end = in.end(0);
+        const char* nl = static_cast<const char*>(std::memchr(cur, '\n', end - cur));
+        if (!nl) {
+          in.bump_in_this_line(end - cur);
+          continue;
+        }
+        in.bump_in_this_line(nl - cur);
+        in.bump_to_next_line(1);
+        if (!in.empty() && in.peek_char() == ';') {
+          in.bump_in_this_line(1);
+          return true;
+        }
+      }
+      return false;
+    }
+  };
   // CIF 2.0 requires whitespace after text field, so it'd be:
   // until<endq<field_sep>> instead of until<field_sep>.
-  struct textfield : pegtl::if_must<field_sep, pegtl::until<field_sep>> {};
+  struct textfield : pegtl::if_must<field_sep, textfield_tail> {};
   struct unquoted : pegtl::seq<pegtl::not_at<keyword>,
                                pegtl::not_at<pegtl::one<'_','$','#'>>,
                                pegtl::plus<nonblank_ch>> {};
@@ -115,7 +195,32 @@ namespace rules {
   // for RELION which writes blocks starting with bare data_
   struct datablockname : pegtl::star<nonblank_ch> {};
   struct datablockheading : pegtl::sor<pegtl::seq<str_data, datablockname>, str_global> {};
-  struct tag : pegtl::seq<pegtl::one<'_'>, pegtl::plus<nonblank_ch>> {};
+  struct tag {
+    using analyze_t = pegtl::analysis::generic<pegtl::analysis::rule_type::ANY>;
+    template<typename Input> static bool match(Input& in) {
+      if (in.empty() || in.peek_char() != '_')
+        return false;
+      const char* cur = in.current();
+      const char* end = in.end(0);
+      const char* p = cur + 1;
+      while (p != end && *p >= '!' && *p <= '~')
+        ++p;
+      if (p != end) {
+        if (p == cur + 1)
+          return false;
+        in.bump_in_this_line(p - cur);
+        return true;
+      }
+      auto m = in.template mark<pegtl::rewind_mode::required>();
+      in.bump_in_this_line(p - cur);
+      bool has_more = (p > cur + 1);
+      while (!in.empty() && in.peek_char() >= '!' && in.peek_char() <= '~') {
+        in.bump_in_this_line(1);
+        has_more = true;
+      }
+      return m(has_more);
+    }
+  };
   // unquoted value made of ordinary characters only - for a typical mmCIF file
   // it is faster to check it first even if we backtrack on some values_.
   struct simunq : pegtl::seq<pegtl::plus<ordinary_char>, pegtl::at<ws_char>> {};
@@ -170,7 +275,7 @@ template<typename Rule> const std::string& error_message() {
   }
 error_msg(rules::quoted_tail<pegtl::one<'\''>>, "unterminated 'string'")
 error_msg(rules::quoted_tail<pegtl::one<'"'>>, "unterminated \"string\"")
-error_msg(pegtl::until<rules::field_sep>, "unterminated text field")
+error_msg(rules::textfield_tail, "unterminated text field")
 error_msg(rules::framename, "unnamed save_ frame")
 error_msg(rules::content, "expected block header (data_)")
 #undef error_msg
