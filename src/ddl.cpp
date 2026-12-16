@@ -5,6 +5,7 @@
 #include <cstdint>   // for uint32_t, uint64_t
 #include <cmath>      // for INFINITY
 #include <algorithm>  // for find
+#include <functional> // for hash
 #include <utility>    // for pair
 
 namespace gemmi { namespace cif {
@@ -358,6 +359,24 @@ private:
 };
 
 
+// Short plain decimals are always representable in the range of double.
+// Leave exponents, standard uncertainties and unusual forms to as_number().
+bool simple_decimal(const std::string& s) {
+  if (s.empty() || s.size() > 300)
+    return false;
+  size_t i = (s[0] == '+' || s[0] == '-');
+  size_t start = i;
+  while (i < s.size() && gemmi::is_digit(s[i]))
+    ++i;
+  if (i < s.size() && s[i] == '.') {
+    ++i;
+    ++start;
+    while (i < s.size() && gemmi::is_digit(s[i]))
+      ++i;
+  }
+  return i == s.size() && i > start;
+}
+
 class Ddl2Rules {
 public:
   Ddl2Rules(cif::Block& b, const Ddl* ddl, const std::string& tag) {
@@ -398,12 +417,18 @@ public:
     */
   }
 
+  bool has_checks() const {
+    return is_float_ || re_ || !range_.empty() || !enumeration_.empty();
+  }
+
+  bool has_regex() const { return re_ != nullptr; }
+
   // takes raw value
   bool validate_value(const std::string& value, std::string& msg) const {
     if (cif::is_null(value))
       return true;
     double x = 0;
-    if (is_float_ || !range_.empty())
+    if (!range_.empty() || (is_float_ && !simple_decimal(value)))
       x = cif::as_number(value);
     if (is_float_ && std::isnan(x)) {
       msg = "expected number, got: " + value;
@@ -1053,15 +1078,22 @@ bool Ddl::validate_block(const cif::Block& b, const std::string& source) const {
             if (const char* bad_ctx = wrong_ddl2_context(*dict_block))
               err(item, tag + bad_ctx);
           Ddl2Rules rules(*dict_block, this, tag);
-          const std::string* last_valid = nullptr;
-          for (size_t j = i; j < item.loop.values.size(); j += ncol)
-            if ((!last_valid || item.loop.values[j] != *last_valid) &&
-                !rules.validate_value(item.loop.values[j], msg)) {
+          if (!rules.has_checks())
+            continue;
+          // Repeated codes need not be adjacent. Borrow values only until
+          // the first error, when the logger may change the loop.
+          const std::string* valid[256] = {};
+          for (size_t j = i; j < item.loop.values.size(); j += ncol) {
+            const std::string& value = item.loop.values[j];
+            size_t slot = rules.has_regex() ? std::hash<std::string>{}(value) % 256 : 0;
+            if (valid[slot] && *valid[slot] == value)
+              continue;
+            if (!rules.validate_value(value, msg)) {
               err(item, cat(tag, ": ", msg));
               break; // stop after first error to avoid clutter
-            } else {
-              last_valid = &item.loop.values[j];
             }
+            valid[slot] = &value;
+          }
         }
       }
     } else if (item.type == cif::ItemType::Frame) {

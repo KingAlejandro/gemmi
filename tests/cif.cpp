@@ -117,6 +117,23 @@ TEST_CASE("DDL2 repeated values preserve the first validation error") {
   }
 }
 
+TEST_CASE("DDL2 repeated codes and plain decimals still report invalid values") {
+  cif::Ddl ddl;
+  ddl.use_mandatory = ddl.use_unique_keys = false;
+  ddl.read_ddl(cif::read_string(
+      "data_d\n_dictionary.title test\n_dictionary.version 1\n"
+      "loop_\n_item_type_list.code\n_item_type_list.construct\ncode '[A-Z]+'\n"
+      "save_a\n_item.name '_a.c'\n_item_type.code code\nsave_\n"
+      "save_b\n_item.name '_a.v'\n_item_type.code float\nsave_\n"));
+  std::vector<std::string> messages;
+  ddl.logger.callback = [&](const std::string& s) { messages.push_back(s); };
+  CHECK_FALSE(ddl.validate_cif(cif::read_string(
+      "data_x\nloop_\n_a.c _a.v\nA +.5 B -2. A 1.2(3) C 4e2 bad -.\n")));
+  REQUIRE(messages.size() == 2);
+  CHECK(messages[0].find("bad does not match") != std::string::npos);
+  CHECK(messages[1].find("expected number, got: -.") != std::string::npos);
+}
+
 TEST_CASE("DDL2 repeated values see changes made by a logger callback") {
   cif::Ddl ddl;
   ddl.use_mandatory = false;
